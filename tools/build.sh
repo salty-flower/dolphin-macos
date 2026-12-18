@@ -11,6 +11,11 @@
 #   5. write the closure list and fingerprint next to the archive.
 set -euo pipefail
 
+# GitHub's macOS image exports the Android SDK and NDK. CraftBootstrap.py takes
+# that as "build for Android" and then picks the android-clang-arm64 cache and
+# a different Qt, so none of them may reach Craft.
+unset ANDROID_SDK_ROOT ANDROID_NDK ANDROID_NDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_LATEST_HOME ANDROID_HOME
+
 work=$1 blueprint_sha=$2 out=$3
 repo=$(cd "$(dirname "$0")/.." && pwd)
 craft_root=$work/craft
