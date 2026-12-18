@@ -1,0 +1,34 @@
+repos:
+  - repo: "https://github.com/pre-commit/pre-commit-hooks"
+    rev: "v6.0.0"
+    hooks:
+      # Patches and licence texts are verbatim: whitespace in a patch's context
+      # lines is significant, and a fixer would stop it from applying.
+      - id: "end-of-file-fixer"
+        exclude: "^(patches|LICENSES)/"
+      - id: "trailing-whitespace"
+        exclude: "^(patches|LICENSES)/"
+      - id: "check-yaml"
+      - id: "check-merge-conflict"
+      - id: "check-added-large-files"
+  - repo: "https://github.com/rhysd/actionlint"
+    rev: "v1.7.7"
+    hooks:
+      - id: "actionlint"
+  - repo: "https://github.com/shellcheck-py/shellcheck-py"
+    rev: "v0.10.0.1"
+    hooks:
+      - id: "shellcheck"
+        args: ["-x"]
+  - repo: "https://github.com/scop/pre-commit-shfmt"
+    rev: "v3.10.0-2"
+    hooks:
+      - id: "shfmt"
+        args: ["-w", "-i", "2", "-ci"]
+  - repo: "local"
+    hooks:
+      - id: "nu-check"
+        name: "nu-check"
+        entry: "nu tools/nu-check.nu"
+        language: "system"
+        files: "\\.nu$"

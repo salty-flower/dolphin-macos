@@ -1,0 +1,116 @@
+name: release
+
+# One workflow for the whole pipeline: a workflow dispatched with GITHUB_TOKEN
+# cannot start another, so polling, building and publishing are jobs here.
+# Only publish and keepalive may write; the jobs that run build tooling and
+# third-party code hold a read-only token.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+    # Monthly: only the keepalive job reacts to it (the daily poll is a no-op twice).
+    - cron: "23 4 1 * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even when nothing upstream changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.poll.outputs.changed }}
+      blueprint_sha: ${{ steps.poll.outputs.blueprint_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: poll
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: tools/poll.sh "$RUNNER_TEMP/poll"
+      - name: Say why
+        env:
+          CHANGED: ${{ steps.poll.outputs.changed }}
+          REASON: ${{ steps.poll.outputs.reason }}
+        run: echo "changed=$CHANGED ($REASON)"
+
+  build:
+    needs: poll
+    if: needs.poll.outputs.changed == 'true'
+    runs-on: macos-15
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: brew install nushell jq
+      - name: Build
+        env:
+          BLUEPRINT_SHA: ${{ needs.poll.outputs.blueprint_sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/payload"
+          tools/build.sh "$RUNNER_TEMP/work" "$BLUEPRINT_SHA" "$RUNNER_TEMP/payload"
+      - name: Source bundle
+        run: tools/source-bundle.sh "$RUNNER_TEMP/work/craft" "$RUNNER_TEMP/payload" "$RUNNER_TEMP/payload"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: payload
+          path: ${{ runner.temp }}/payload
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: payload
+          path: payload
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(jq -r .version payload/manifest.json)
+          fingerprint=$(jq -r '.fingerprint[0:8]' payload/manifest.json)
+          # The run number keeps a forced rebuild with unchanged inputs from
+          # colliding with an earlier tag.
+          tag="v${version}-$(date -u +%Y%m%d)-${fingerprint}-${GITHUB_RUN_NUMBER}"
+          # --target pins the tag to the commit that was built, not to whatever
+          # the default branch has become by the end of a multi-hour build.
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "Dolphin $version for macOS (arm64)" \
+            --notes-file payload/RELEASE-NOTES.md \
+            payload/Dolphin-macos-arm64.tar.xz payload/Dolphin-macos-arm64.tar.xz.sha256 \
+            payload/Dolphin-sources.tar.xz payload/Dolphin-sources.tar.xz.sha256 \
+            payload/manifest.json
+
+  keepalive:
+    # GitHub switches scheduled workflows off after 60 days without repository
+    # activity; one empty commit a month keeps the schedule running.
+    runs-on: ubuntu-latest
+    if: github.event.schedule == '23 4 1 * *'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git commit --allow-empty -m "ci: keep the schedule alive"
+          git push
