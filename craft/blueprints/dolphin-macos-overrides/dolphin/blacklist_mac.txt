@@ -1,0 +1,40 @@
+.*PlugIns/kf5/org\.kde\.kwindowsystem\.platforms.*
+
+# FFmpeg is built --enable-nonfree in KDE's cache and cannot be redistributed,
+# so every plugin that links it stays out of the bundle.
+.*plugins/kf6/kfilemetadata/kfilemetadata_ffmpegextractor\.so
+.*plugins/multimedia/libffmpegmediaplugin\.dylib
+.*PlugIns/kf6/kfilemetadata/kfilemetadata_ffmpegextractor\.so
+.*PlugIns/multimedia/libffmpegmediaplugin\.dylib
+
+# The dependency closure ships hundreds of command-line tools (gpg, curl,
+# cmake helpers, Qt deploy tools). Dolphin runs the few below; everything else
+# only adds size. Craft matches these with re.search on the path relative to
+# the archive directory, hence the anchors.
+^bin/(?!(dolphin|kbuildsycoca6|kconf_update|kiconfinder6|kcmshell6|kquitapp6|kreadconfig6|kwriteconfig6|ktrash6|update-mime-database)$).*
+
+# Qt's and GnuPG's helper programs live in libexec; only KDE's own (kf6) stay,
+# and preArchive moves those out before the merge.
+^lib/libexec/(?!kf6(/|$)).*
+^libexec/.*
+
+# Frameworks holds code only. A loose file there gets its signature stored in
+# extended attributes, which any copy without -X drops, so the copy fails
+# `codesign --verify`. systemd units mean nothing on macOS anyway.
+^lib/systemd/.*
+
+# Development files of the libraries.
+^include/.*
+^mkspecs/.*
+^lib/cmake/.*
+^lib/pkgconfig/.*
+^lib/metatypes/.*
+^lib/.*\.a$
+^lib/.*\.prl$
+^share/doc/.*
+^share/man/.*
+^share/info/.*
+^share/gtk-doc/.*
+^share/aclocal/.*
+^share/gettext.*/.*
+^share/cmake/.*

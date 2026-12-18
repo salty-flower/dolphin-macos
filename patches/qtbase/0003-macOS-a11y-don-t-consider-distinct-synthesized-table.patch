@@ -1,0 +1,53 @@
+From fbc60aae461da981e6b878a3578af1e4a20fac55 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 18 Dec 2026 14:38:49 +0800
+Subject: [PATCH 3/6] macOS a11y: don't consider distinct synthesized table
+ elements equal
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Synthesized rows, columns, and placeholder cells share the axid of the
+table they belong to, so all rows of a table, all columns, and all
+placeholder cells compared equal. Include the row and column index in
+the isEqual test for syntesized elements.
+
+Invalidated elements all have an axid of 0 and no role, so they also
+compared equal to each other. Only consider an invalidated element
+equal to itself.
+
+Task-number: QTBUG-149629
+Pick-to: 6.8
+Change-Id: I1dfddd621c35bec10bb7535c6a9570f3a1866468
+Reviewed-by: Yuri Barreira <yuri.rbarreira@gmail.com>
+Reviewed-by: Tor Arne Vestbø <tor.arne.vestbo@qt.io>
+(cherry picked from commit 9a2b001cb77d0dee4b5d8b2e401851d9221f53dd)
+Reviewed-by: Qt Cherry-pick Bot <cherrypick_bot@qt-project.org>
+
+Upstream: qt/qtbase@e64ec524c (6.12 branch)
+---
+ src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+index 05c6f0f..ba853e7 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -245,7 +245,13 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+ - (BOOL)isEqual:(id)object {
+     if ([object isKindOfClass:[QMacAccessibilityElement class]]) {
+         QMacAccessibilityElement *other = object;
+-        return other->axid == axid && other->synthesizedRole == synthesizedRole;
++        // invalidated elements are only equal to themselves
++        if (!axid)
++            return other == self;
++        // synthesized rows, columns, and cells share the table's axid
++        return other->axid == axid && other->synthesizedRole == synthesizedRole
++                && (!synthesizedRole
++                    || (other->m_rowIndex == m_rowIndex && other->m_columnIndex == m_columnIndex));
+     } else {
+         return NO;
+     }
+-- 
+2.56.1
+

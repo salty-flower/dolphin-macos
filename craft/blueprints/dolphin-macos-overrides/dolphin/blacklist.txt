@@ -1,0 +1,5 @@
+# blacklist
+
+# strip most executables
+bin/(?!(dolphin|update-mime-database|kioworker|dbus-launch|dbus-daemon)).*\.exe
+.*PlugIns/kf5/org\.kde\.kwindowsystem\.platforms.*

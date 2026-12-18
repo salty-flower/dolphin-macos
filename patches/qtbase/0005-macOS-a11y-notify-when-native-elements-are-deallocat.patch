@@ -1,0 +1,50 @@
+From f77bcf288152f7026da77896bce39bba8d9963cd Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 18 Dec 2026 14:38:50 +0800
+Subject: [PATCH 5/6] macOS a11y: notify when native elements are deallocated
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+QMacAccessibilityElement promises destruction notifications, but
+synthesized table elements can be deallocated without passing through
+invalidate(). After model changes, queries on newly returned cells can
+then fail with kAXErrorInvalidUIElement.
+
+Post the destruction notification from dealloc when axid is still set.
+Keep the notification in invalidate(), since retained native elements
+can outlive their accessible interfaces. Clearing axid there prevents
+a second notification when the native element is deallocated.
+
+Check row and cell query errors in tableViewRepeatedModelChanges so
+invalid child, title, or parent responses fail the test.
+
+Task-number: QTBUG-149629
+Pick-to: 6.8
+Change-Id: I8e0e2f85fa108fc70eec43638d35098590aa75fe
+Reviewed-by: Tor Arne Vestbø <tor.arne.vestbo@qt.io>
+Reviewed-by: Volker Hilsheimer <volker.hilsheimer@qt.io>
+(cherry picked from commit 9c259cf2baeeb0b9e558339b209e9d412904f2c1)
+Reviewed-by: Qt Cherry-pick Bot <cherrypick_bot@qt-project.org>
+
+Upstream: qt/qtbase@98dd5e7c0 (6.12 branch)
+---
+ src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+index 89c9fcb..5789d85 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -235,6 +235,8 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+ // The view and accessibility cache own the interfaces. Native element teardown
+ // must not delete interfaces that the table still references.
+ - (void)dealloc {
++    if (axid)
++        NSAccessibilityPostNotification(self, NSAccessibilityUIElementDestroyedNotification);
+     if (rows)
+         [rows release]; // will also release all entries first
+     if (columns)
+-- 
+2.56.1
+

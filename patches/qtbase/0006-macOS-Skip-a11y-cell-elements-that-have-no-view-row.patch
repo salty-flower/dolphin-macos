@@ -1,0 +1,51 @@
+From 071583ec6b4ca8a68b59ad796a6d6f9e19090a0a Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 18 Dec 2026 14:38:51 +0800
+Subject: [PATCH 6/6] macOS: Skip a11y cell elements that have no view row
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+QMacAccessibilityElement::initWithId:role:() attaches an element for a
+table cell to the row and column elements of its table, using the cell's
+view row and column. Both are -1 when the cell is not in the view, for
+example for a row inside a collapsed branch, or while the relayout that
+a model reset scheduled is still pending. The check for an out-of-bounds
+row only rejects rows past the end of the array, so -1 reached the array
+as NSUInteger max and raised NSRangeException, terminating the process.
+
+Skip the table attachment for cells that report no position. The element
+still represents the cell interface, it just has no row to appear in.
+
+Add a tst_qaccessibilitymac test that caches a cell inside a branch,
+collapses the branch and then deletes the cell: without this change the
+ObjectDestroyed notification ends in the exception above.
+
+Pick-to: 6.8
+Change-Id: I09e809efa1547bfbece72f03d06c5fcb3c4b87da
+Reviewed-by: Tor Arne Vestbø <tor.arne.vestbo@qt.io>
+(cherry picked from commit 88ec483ce84d7bb2ac3fd3dd9c275bba2de633e3)
+Reviewed-by: Qt Cherry-pick Bot <cherrypick_bot@qt-project.org>
+
+Upstream: qt/qtbase@e446d99f5 (6.12 branch)
+---
+ src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+index 5789d85..7f6e501 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -133,7 +133,8 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+                     QAccessibleInterface *table = cell->table();
+                     Q_ASSERT(table);
+                     QAccessibleTableInterface *tableInterface = table->tableInterface();
+-                    if (tableInterface) {
++                    // Collapsed cells and pending relayouts can report a position of -1.
++                    if (tableInterface && (m_rowIndex >= 0) && (m_columnIndex >= 0)) {
+                         auto *tableElement = [QMacAccessibilityElement elementWithInterface:table];
+                         Q_ASSERT(tableElement);
+                         if (!tableElement->rows
+-- 
+2.56.1
+

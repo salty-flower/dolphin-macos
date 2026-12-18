@@ -1,0 +1,50 @@
+From 05fea1bbffa1ff8dbf9936b4db8ad1e9aa3862f9 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 18 Dec 2026 14:38:48 +0800
+Subject: [PATCH 1/6] macOS a11y: guard the parent lookup of retained
+ placeholder cells
+
+A synthesized placeholder cell can survive a row removal or destruction
+of its table while a native client retains it. Its original row index
+and table interface are no longer guaranteed to be valid.
+
+Return nil if the table interface is gone or invalid, or the row index
+is outside the current row array. This avoids an assertion or an
+out-of-range access when the client asks for the placeholder's parent.
+
+Task-number: QTBUG-149629
+Change-Id: I84dcdca109140478c25d8cab126f039b18fc4c78
+Reviewed-by: Volker Hilsheimer <volker.hilsheimer@qt.io>
+(cherry picked from commit c3924876675a3e41d46a05c2831148fd1ff71119)
+Reviewed-by: Qt Cherry-pick Bot <cherrypick_bot@qt-project.org>
+
+Upstream: qt/qtbase@fb4c6f64f (6.12 branch)
+---
+ .../platforms/cocoa/qcocoaaccessibilityelement.mm        | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+index ceeb0b1..eccd86c 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -582,11 +582,14 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+ 
+ - (id)accessibilityParent {
+     if (synthesizedRole == NSAccessibilityCellRole) {
+-        // a synthetic cell without interface - shortcut to the row
++        QAccessibleInterface *tableInterface = QAccessible::accessibleInterface(axid);
++        if (!tableInterface || !tableInterface->isValid())
++            return nil;
+         QMacAccessibilityElement *tableElement =
+                     [QMacAccessibilityElement elementWithId:axid];
+-        Q_ASSERT(tableElement && tableElement->rows);
+-        Q_ASSERT(int(tableElement->rows.count) > m_rowIndex);
++        if (!tableElement->rows || m_rowIndex < 0
++            || m_rowIndex >= int(tableElement->rows.count))
++            return nil;
+         QMacAccessibilityElement *rowElement = tableElement->rows[m_rowIndex];
+         return rowElement;
+     }
+-- 
+2.56.1
+

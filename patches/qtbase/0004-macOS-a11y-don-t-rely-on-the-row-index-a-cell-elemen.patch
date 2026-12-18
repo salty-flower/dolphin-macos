@@ -1,0 +1,84 @@
+From 50d87de0ee40f5090608a6e92bd381acb166edbd Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 18 Dec 2026 14:38:50 +0800
+Subject: [PATCH 4/6] macOS a11y: don't rely on the row index a cell element
+ was created with
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A cell element keeps the row and column index it was created with.
+After rows got inserted or removed, those are outdated. When reporting
+the parent row of a cell, get the row from the cell interface, and
+check the index against the table's rows before accessing them; the
+check was off by one, so an outdated index could throw
+NSRangeException, which AX clients see as kAXErrorCannotComplete.
+
+When a placeholder cell turns into a real cell, an existing element
+for that cell might have been created for a different position, so
+don't assert that the positions match. The cache invalidates and
+replaces that element anyway.
+
+Task-number: QTBUG-149629
+Pick-to: 6.8
+Change-Id: I724e629e9b9a20762d1452a8c20a746549367a18
+Reviewed-by: Yuri Barreira <yuri.rbarreira@gmail.com>
+Reviewed-by: Tor Arne Vestbø <tor.arne.vestbo@qt.io>
+(cherry picked from commit f40994cea44195d6b9500fbbadcb63cef8873790)
+Reviewed-by: Qt Cherry-pick Bot <cherrypick_bot@qt-project.org>
+
+Upstream: qt/qtbase@363163141 (6.12 branch)
+---
+ .../cocoa/qcocoaaccessibilityelement.mm       | 26 +++++++------------
+ 1 file changed, 10 insertions(+), 16 deletions(-)
+
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+index ba853e7..89c9fcb 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -366,17 +366,11 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+         axid = QAccessible::uniqueId(cell);
+         synthesizedRole = nil;
+ 
++        // If there already is another element for this cell in the cache, then
++        // the cache invalidates and releases it. That element might have been
++        // created for a different position, if rows or columns moved since.
+         QAccessibleCache *cache = QAccessibleCache::instance();
+-        if (QMacAccessibilityElement *cellElement = cache->elementForId(axid)) {
+-            // there already is another, non-placeholder element in the cache
+-            Q_ASSERT(cellElement->synthesizedRole == nil);
+-            // we have to release it if it's not us
+-            if (cellElement != self) {
+-                // for the same cell position
+-                Q_ASSERT(cellElement->m_rowIndex == m_rowIndex && cellElement->m_columnIndex == m_columnIndex);
+-            }
+-        }
+-
++        Q_ASSERT(!cache->elementForId(axid) || !cache->elementForId(axid)->synthesizedRole);
+         cache->insertElement(axid, self);
+     }
+     return iface;
+@@ -614,14 +608,14 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+             QMacAccessibilityElement *tableElement =
+                     [QMacAccessibilityElement elementWithInterface:parent];
+ 
+-            // parent of cell should be row
++            // parent of cell should be row; the row index we were created with
++            // is outdated if rows got inserted or removed since.
+             int rowIndex = -1;
+-            if (m_rowIndex >= 0 && m_columnIndex >= 0)
+-                rowIndex = m_rowIndex;
+-            else if (QAccessibleTableCellInterface *cell = iface->tableCellInterface())
++            if (QAccessibleTableCellInterface *cell = iface->tableCellInterface())
+                 rowIndex = cell->rowIndex();
+-            Q_ASSERT(tableElement->rows);
+-            if (rowIndex > int([tableElement->rows count]) || rowIndex == -1)
++            else if (m_rowIndex >= 0 && m_columnIndex >= 0)
++                rowIndex = m_rowIndex;
++            if (!tableElement->rows || rowIndex < 0 || rowIndex >= int(tableElement->rows.count))
+                 return nil;
+             QMacAccessibilityElement *rowElement = tableElement->rows[rowIndex];
+             return NSAccessibilityUnignoredAncestor(rowElement);
+-- 
+2.56.1
+
