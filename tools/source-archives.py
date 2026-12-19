@@ -39,6 +39,9 @@ DOC_LICENCE = re.compile(r"^(ftl|gplv?\d|lgplv?\d|licen[sc]e|copying)", re.IGNOR
 HASH_BY_LENGTH = {40: "sha1", 64: "sha256", 128: "sha512"}
 # A download cut off mid-body raises http.client.IncompleteRead, which is not an OSError.
 NETWORK_ERRORS = (OSError, http.client.HTTPException)
+# Hosts that are slow or unreachable from CI runners, with a mirror of the same files.
+# The pinned checksum still decides whether a copy is the right one.
+MIRRORS = {"https://gmplib.org/download/gmp/": "https://ftp.gnu.org/gnu/gmp/"}
 
 
 def entries(sources: str) -> dict[str, dict[str, str]]:
@@ -58,7 +61,7 @@ def entries(sources: str) -> dict[str, dict[str, str]]:
 def download(url: str, target: Path) -> None:
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(url, timeout=300) as response, target.open("wb") as out:  # noqa: S310 (URL from the pinned recipe)
+            with urllib.request.urlopen(url, timeout=60) as response, target.open("wb") as out:  # noqa: S310 (URL from the pinned recipe)
                 shutil.copyfileobj(response, out)
             return
         except NETWORK_ERRORS:
@@ -125,21 +128,29 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
             return "no pinned checksum to verify the archive against"
         if "checksum" in fields:
             return "its pinned checksum could not be read"
-    # A mirror can hand out a cut-off or stale copy now and then, so a mismatch is
-    # retried before it counts.
-    for attempt in range(3):
-        try:
-            download(url.split(" ")[0], target)
-        except NETWORK_ERRORS as problem:
-            return f"{type(problem).__name__}: {problem}"
-        if pin is None:
-            return None
-        algorithm, expected = pin
-        if digest_of(target, algorithm) == expected:
-            return None
-        if attempt < 2:
-            time.sleep(5 * (attempt + 1))
-    return f"{url} does not match the pinned {algorithm}"
+    primary = url.split(" ")[0]
+    candidates = [primary] + [
+        mirror + primary[len(host) :] for host, mirror in MIRRORS.items() if primary.startswith(host)
+    ]
+    problem = ""
+    for candidate in candidates:
+        # A mirror can hand out a cut-off or stale copy now and then, so a mismatch is
+        # retried before it counts; a host that stays down hands over to its mirror.
+        for attempt in range(3):
+            try:
+                download(candidate, target)
+            except NETWORK_ERRORS as error:
+                problem = f"{type(error).__name__}: {error} ({candidate})"
+                break
+            if pin is None:
+                return None
+            algorithm, expected = pin
+            if digest_of(target, algorithm) == expected:
+                return None
+            problem = f"{candidate} does not match the pinned {algorithm}"
+            if attempt < 2:
+                time.sleep(5 * (attempt + 1))
+    return problem
 
 
 def fetch(sources_file: Path, package_list: Path, out_dir: Path) -> int:
