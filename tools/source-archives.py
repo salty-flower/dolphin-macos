@@ -17,6 +17,8 @@ Standard library only.
 from __future__ import annotations
 
 import hashlib
+import http.client
+import lzma
 import re
 import shutil
 import sys
@@ -35,6 +37,8 @@ LICENSE_DIRS = {"LICENSES", "LICENSE", "licenses"}
 DOC_DIRS = {"docs", "doc"}
 DOC_LICENCE = re.compile(r"^(ftl|gplv?\d|lgplv?\d|licen[sc]e|copying)", re.IGNORECASE)
 HASH_BY_LENGTH = {40: "sha1", 64: "sha256", 128: "sha512"}
+# A download cut off mid-body raises http.client.IncompleteRead, which is not an OSError.
+NETWORK_ERRORS = (OSError, http.client.HTTPException)
 
 
 def entries(sources: str) -> dict[str, dict[str, str]]:
@@ -57,7 +61,7 @@ def download(url: str, target: Path) -> None:
             with urllib.request.urlopen(url, timeout=300) as response, target.open("wb") as out:  # noqa: S310 (URL from the pinned recipe)
                 shutil.copyfileobj(response, out)
             return
-        except OSError:
+        except NETWORK_ERRORS:
             if attempt == 2:
                 raise
             time.sleep(2 * (attempt + 1))
@@ -69,7 +73,7 @@ def fetch_text(url: str) -> str | None:
         try:
             with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 (URL from the pinned recipe)
                 return response.read().decode("utf-8", "replace")
-        except OSError:
+        except NETWORK_ERRORS:
             time.sleep(2 * (attempt + 1))
     return None
 
@@ -115,16 +119,27 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
     url = fields.get("source", "")
     if not url.startswith("http"):
         return "no downloadable source archive named"
-    download(url.split(" ")[0], target)
     pin = pinned_digest(fields)
     if pin is None:
         if require_pin:
             return "no pinned checksum to verify the archive against"
-        return None if "checksum" not in fields else "its pinned checksum could not be read"
-    algorithm, expected = pin
-    if digest_of(target, algorithm) != expected:
-        return f"{url} does not match the pinned {algorithm}"
-    return None
+        if "checksum" in fields:
+            return "its pinned checksum could not be read"
+    # A mirror can hand out a cut-off or stale copy now and then, so a mismatch is
+    # retried before it counts.
+    for attempt in range(3):
+        try:
+            download(url.split(" ")[0], target)
+        except NETWORK_ERRORS as problem:
+            return f"{type(problem).__name__}: {problem}"
+        if pin is None:
+            return None
+        algorithm, expected = pin
+        if digest_of(target, algorithm) == expected:
+            return None
+        if attempt < 2:
+            time.sleep(5 * (attempt + 1))
+    return f"{url} does not match the pinned {algorithm}"
 
 
 def fetch(sources_file: Path, package_list: Path, out_dir: Path) -> int:
@@ -216,7 +231,7 @@ def licences(sources_file: Path, out_dir: Path) -> int:
                 if error:
                     return package, error, []
                 kept = extract_licences(archive, out_dir / package.replace("/", "_"))
-            except (OSError, tarfile.TarError, zipfile.BadZipFile) as problem:
+            except (*NETWORK_ERRORS, tarfile.TarError, zipfile.BadZipFile, EOFError, lzma.LZMAError) as problem:
                 return package, f"{type(problem).__name__}: {problem}", []
         return package, "", kept
 
