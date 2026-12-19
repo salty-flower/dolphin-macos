@@ -39,9 +39,14 @@ DOC_LICENCE = re.compile(r"^(ftl|gplv?\d|lgplv?\d|licen[sc]e|copying)", re.IGNOR
 HASH_BY_LENGTH = {40: "sha1", 64: "sha256", 128: "sha512"}
 # A download cut off mid-body raises http.client.IncompleteRead, which is not an OSError.
 NETWORK_ERRORS = (OSError, http.client.HTTPException)
-# Hosts that are slow or unreachable from CI runners, with a mirror of the same files.
-# The pinned checksum still decides whether a copy is the right one.
-MIRRORS = {"https://gmplib.org/download/gmp/": "https://ftp.gnu.org/gnu/gmp/"}
+# Hosts that are slow or unreachable from CI runners (gmplib.org and the ftpmirror.gnu.org
+# redirector both timed out there), with mirrors of the same files. The pinned checksum
+# still decides whether a copy is the right one.
+GNU_MIRRORS = ("https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/", "https://ftpmirror.gnu.org/")
+MIRRORS = {
+    "https://gmplib.org/download/gmp/": ("https://ftp.gnu.org/gnu/gmp/", "https://mirrors.kernel.org/gnu/gmp/"),
+    **{host: tuple(m for m in GNU_MIRRORS if m != host) for host in GNU_MIRRORS},
+}
 
 
 def entries(sources: str) -> dict[str, dict[str, str]]:
@@ -130,7 +135,10 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
             return "its pinned checksum could not be read"
     primary = url.split(" ")[0]
     candidates = [primary] + [
-        mirror + primary[len(host) :] for host, mirror in MIRRORS.items() if primary.startswith(host)
+        mirror + primary[len(host) :]
+        for host, mirrors in MIRRORS.items()
+        if primary.startswith(host)
+        for mirror in mirrors
     ]
     problem = ""
     for candidate in candidates:
@@ -248,6 +256,13 @@ def licences(sources_file: Path, out_dir: Path) -> int:
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = sorted(pool.map(one, sorted(known.items())))
+        # A host that timed out once often answers a minute later, so failures get one more pass.
+        failed_again = [(p, known[p]) for p, error, _ in results if error and not error.startswith("no source")]
+        if failed_again:
+            print(f"licences: retrying {len(failed_again)} failed package(s) after a pause", file=sys.stderr)
+            time.sleep(60)
+            retried = {r[0]: r for r in pool.map(one, failed_again)}
+            results = sorted(retried.get(r[0], r) for r in results)
 
     index = ["Licence and notice files taken from each package's source archive.", ""]
     failed = 0
