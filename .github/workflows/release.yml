@@ -103,7 +103,7 @@ jobs:
             --notes-file payload/RELEASE-NOTES.md \
             payload/Dolphin-macos-arm64.tar.xz payload/Dolphin-macos-arm64.tar.xz.sha256 \
             payload/Dolphin-sources.tar.xz payload/Dolphin-sources.tar.xz.sha256 \
-            payload/manifest.json
+            payload/SOURCES.txt payload/manifest.json
 
   keepalive:
     # GitHub switches scheduled workflows off after 60 days without repository

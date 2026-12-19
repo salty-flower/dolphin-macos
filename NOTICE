@@ -11,7 +11,7 @@ Dolphin.app, bundling:
 - Qt 6 (LGPL-3.0 and GPL-2.0/3.0) with the patches in patches/qtbase applied.
 - The third-party libraries of KDE's Craft dependency closure.
 
-Licence texts: LICENSES/ and the sources archive.
+Licence texts: the files next to this one (GPL, LGPL and the other full texts) and third-party/ (each package's own).
 
 Our own files
 -------------
@@ -27,14 +27,17 @@ KDE's cached FFmpeg is built with --enable-nonfree and cannot be redistributed,
 so Dolphin's FFmpeg thumbnails and metadata extractor are left out.
 Video thumbnails come from Quick Look.
 
+Third-party licences
+--------------------
+third-party/ next to this file holds each package's own licence and notice files, taken from its source archive; INDEX.txt lists them per package.
+That includes the URW++ base 35 fonts (AGPL-3.0 with a document-embedding exception), whose licence text travels with the fonts.
+
 Corresponding source
 --------------------
-Each release carries Dolphin-sources.tar.xz:
-- the source archives this pipeline downloaded itself;
-- the patch queue, the plugin source, and the build scripts and workflows;
-- SOURCES.txt, naming every package of the Craft prefix the bundle was assembled from (a superset of what ships) with its version and the Craft blueprint revision that points to its upstream source.
-
-Written offer: packages taken as binaries from KDE's Craft cache are not in that archive.
-For those, the maintainer will provide the corresponding source on request for at least three years from the release date.
-Open an issue in this repository to ask.
-Upstream sources are public at https://invent.kde.org and https://download.kde.org.
+The source of every part of the binary is available at no charge, from a network server as GPL-3.0 section 6(d) allows.
+Components licensed "or later" are used under GPL-3.0 or LGPL-3.0 for this.
+Components that offer no version-3 option (GPL-2.0-only, LGPL-2.0-only, LGPL-2.1-only: libgit2, cairo, taglib and the KDE packages, listed in tools/source-included.txt) have their archive in Dolphin-sources.tar.xz instead, so the source sits where the binary does.
+- SOURCES.txt, next to this file and attached to the release, names each upstream package in the bundle with its exact source archive and checksum (or git revision), and the Craft recipe that builds it.
+  The archives are served by their upstream projects (download.kde.org, download.qt.io, invent.kde.org and the other hosts listed there).
+- Dolphin-sources.tar.xz, attached to the release, holds what is ours (the qtbase patches, the Quick Look plugin, the recipe overrides, the build scripts and workflows), the archives of the packages built on the runner (Qt's qtbase, Dolphin) and the archives named in tools/source-included.txt.
+- Each published release and its SOURCES.txt stay available for as long as the release is published.

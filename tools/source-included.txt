@@ -1,0 +1,17 @@
+# Shipped packages whose source archive goes into Dolphin-sources.tar.xz, by Craft package path.
+# These cannot rely on GPL-3.0 section 6(d) (source on a third-party server):
+# GPLv2 section 3 and LGPLv2/2.1 section 4 want the source at the place the binary
+# is offered from, and the "or later" route to version 3 is not open to them.
+# tools/source-bundle.sh fetches each archive, verified against its pinned checksum.
+# Review this list whenever the closure changes.
+#
+#   libgit2: GPL-2.0-only with a linking exception
+#   cairo, taglib: LGPL-2.1 (dual with MPL-1.1), no "or later"
+#   kde/*: KDE Frameworks and applications mix files under LGPL-2.0-only, LGPL-2.1-only
+#     and GPL-2.0-only (e.g. kcoreaddons, kio, kxmlgui, ktexteditor, syntax-highlighting)
+#     with files that allow version 3. Sorting that per package is brittle, and the
+#     KDE archives are small, so all of them ride along.
+libs/libgit2
+libs/cairo
+libs/taglib
+kde/*

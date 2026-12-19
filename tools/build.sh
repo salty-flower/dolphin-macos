@@ -135,6 +135,13 @@ fi
 mkdir -p "$app/Contents/Resources/licenses"
 cp "$repo/NOTICE" "$repo/LICENSE" "$app/Contents/Resources/licenses/"
 cp "$repo"/LICENSES/*.txt "$app/Contents/Resources/licenses/"
+# Where each shipped package's source lives; fails when a bundle file has no owner.
+python3 -I "$repo/tools/source-refs.py" --app "$app" --craft-root "$craft_root" --blueprints "$blueprints" \
+  --blueprint-sha "$blueprint_sha" --craft-revision "$craft_rev" --repo-commit "$(git -C "$repo" rev-parse HEAD)" \
+  >"$app/Contents/Resources/licenses/SOURCES.txt"
+cp "$app/Contents/Resources/licenses/SOURCES.txt" "$out/SOURCES.txt"
+# Binary redistribution also needs each package's own licence and notice files.
+python3 -I "$repo/tools/source-archives.py" licenses "$out/SOURCES.txt" "$app/Contents/Resources/licenses/third-party"
 
 nu "$repo/tools/postprocess-bundle.nu" "$app"
 nu "$repo/tools/check-bundle.nu" "$app" "$craft_root"
@@ -167,6 +174,6 @@ Dolphin $version for macOS (arm64), built from KDE Craft blueprints at \`${bluep
 
 - Qt: \`qtbase\` rebuilt with the macOS accessibility patches in \`patches/qtbase\`.
 - Thumbnails: Quick Look for video, PDF and Office files; FFmpeg is not included.
-- Sources: \`Dolphin-sources.tar.xz\` and the written offer in \`NOTICE\`.
+- Source: \`SOURCES.txt\` (also inside the app, \`Contents/Resources/licenses\`) names the upstream source archive and checksum of every shipped package; \`Dolphin-sources.tar.xz\` holds our patches, plugin, recipe overrides and build scripts, the archives of the packages built on the runner, and the archives of every package with no third-party-server option (the KDE packages, libgit2, cairo, taglib).
 - Verify: \`shasum -a 256 -c $asset.sha256\`.
 NOTES

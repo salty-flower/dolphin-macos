@@ -10,7 +10,7 @@ A daily workflow decides whether a build is needed; a build is a Craft run on a 
 | --- | --- |
 | **poll** | Compares the last release's fingerprint with a fresh one; no change → stop in seconds |
 | **build** | Installs KDE's cached dependencies, rebuilds `qtbase` with the patch queue, packages Dolphin, post-processes and checks the bundle |
-| **publish** | Release with the app archive, the source archive, checksums and `manifest.json` |
+| **publish** | Release with the app archive, `Dolphin-sources.tar.xz`, `SOURCES.txt`, checksums and `manifest.json` |
 | **keepalive** | Monthly empty commit; GitHub disables schedules of a repo idle for 60 days |
 
 - **Fingerprint** = Craft revision + blueprint trees of the closure + KDE cache manifest entries + this repo's own trees.
@@ -44,7 +44,9 @@ The patches touch only `.mm` and `.cpp` files, so KDE's cached packages stay lin
 | `tools/poll.sh`, `tools/fingerprint.sh` | Build-or-not decision |
 | `tools/build.sh` | Build, package, post-process, check |
 | `tools/postprocess-bundle.nu`, `tools/check-bundle.nu` | Bundle identity, MIME database, signing; relocation check |
-| `tools/source-bundle.sh` | Corresponding-source archive |
+| `tools/source-refs.py` | `SOURCES.txt`: source archive and checksum of each shipped package |
+| `tools/source-archives.py` | Per-package licence texts for the bundle; verified source archives for `tools/source-included.txt` |
+| `tools/source-bundle.sh` | Archive of our own source: patches, plugin, overrides, scripts |
 | `.github/workflows/` | `release.yml` pipeline, `lint.yml` checks |
 
 ## Development

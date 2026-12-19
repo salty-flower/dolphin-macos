@@ -8,22 +8,32 @@
 #     (qtbase, Dolphin and anything the cache lacked);
 #   - this repo's patch queue, plugin source and blueprint overrides;
 #   - the build scripts and workflows that produced the release;
-#   - SOURCES.txt: every package of the installed closure, its version and the blueprint
-#     revision that names its upstream source. Packages taken from KDE's binary
-#     cache are not downloaded here; NOTICE carries the written offer for them.
+#   - the pinned source archives of packages without a third-party-server option
+#     (tools/source-included.txt);
+#   - SOURCES.txt: every shipped upstream package with its source archive and checksum
+#     (tools/source-refs.py). Upstream sources are not copied; GPL-3.0 section 6(d)
+#     lets the binary point to the server that already holds them.
 set -euo pipefail
 
 craft_root=$1 payload=$2 out=$3
 repo=$(cd "$(dirname "$0")/.." && pwd)
-manifest=$payload/manifest.json
 name=Dolphin-sources
 work=$(mktemp -d)/$name
 mkdir -p "$work/downloads" "$out"
 
-# Downloaded source archives; skip Craft's own tool downloads.
-if [[ -d $craft_root/download/archives ]]; then
-  find "$craft_root/download/archives" -type f \
-    \( -name '*.tar.*' -o -name '*.tgz' -o -name '*.zip' \) -exec cp {} "$work/downloads/" \;
+# Downloaded source archives of the packages built on this runner.
+# core/ and dev-utils/ are Craft's own prebuilt tools, not part of the release.
+# Files from different packages share one directory, so a name clash must fail, not overwrite.
+archives=$craft_root/download/archives
+if [[ -d $archives ]]; then
+  while IFS= read -r -d '' archive; do
+    if [[ -e $work/downloads/$(basename "$archive") ]]; then
+      echo "source bundle: two downloaded archives are named $(basename "$archive")" >&2
+      exit 1
+    fi
+    cp "$archive" "$work/downloads/"
+  done < <(find "$archives" \( -path "$archives/core" -o -path "$archives/dev-utils" \) -prune -o \
+    -type f \( -name '*.tar.*' -o -name '*.tgz' -o -name '*.zip' \) -print0)
 fi
 
 cp -R "$repo/patches" "$repo/plugins" "$repo/tools" "$work/"
@@ -34,23 +44,11 @@ cp -R "$repo/craft" "$work/blueprints/"
 cp "$repo/NOTICE" "$repo/LICENSE" "$work/"
 cp -R "$repo/LICENSES" "$work/"
 
-{
-  echo "Blueprint repository: https://invent.kde.org/packaging/craft-blueprints-kde.git @ $(jq -r .blueprintSha "$manifest")"
-  echo "Craft: https://invent.kde.org/packaging/craft.git @ $(jq -r .craftRevision "$manifest")"
-  echo "This repository: commit $(jq -r .repoCommit "$manifest")"
-  echo
-  echo "Packages installed in the Craft prefix the bundle was assembled from (name = version)."
-  echo "The bundle ships a subset of these; Craft's blacklist decides which."
-  python3 - "$payload/shelve.ini" <<'PY'
-import configparser, sys
-cp = configparser.ConfigParser()
-cp.read(sys.argv[1])
-for section in cp.sections():
-    if section in ("General",) or section.startswith(("core/", "craft/")):
-        continue
-    print(f"  {section} = {cp[section].get('version', '?')}")
-PY
-} >"$work/SOURCES.txt"
+cp "$payload/SOURCES.txt" "$work/SOURCES.txt"
+
+# GPL-2.0-only and LGPL-2.1-only components have no third-party-server option,
+# so their verified source archives go in.
+python3 -I "$repo/tools/source-archives.py" fetch "$payload/SOURCES.txt" "$repo/tools/source-included.txt" "$work/downloads"
 
 /usr/bin/tar -C "$(dirname "$work")" -cJf "$out/$name.tar.xz" "$name"
 size=$(stat -f %z "$out/$name.tar.xz")

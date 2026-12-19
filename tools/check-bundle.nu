@@ -55,6 +55,19 @@ def main [app: path, craft_root: string] {
         error make { msg: $"the Quick Look thumbnail plugin is missing: ($thumbnailer)" }
     }
 
+    # The source pointers travel with the binary (GPL-3.0 section 6(d)).
+    let licenses = ($contents | path join "Resources" "licenses")
+    let sources = ($licenses | path join "SOURCES.txt")
+    if not ($sources | path exists) {
+        error make { msg: "SOURCES.txt is missing from Contents/Resources/licenses" }
+    }
+    if not ($licenses | path join "third-party" "INDEX.txt" | path exists) {
+        error make { msg: "third-party licence texts are missing from Contents/Resources/licenses" }
+    }
+    if (open --raw ($licenses | path join "NOTICE") | str lowercase | str contains "written offer") {
+        error make { msg: "NOTICE still carries a written offer, which does not cover network distribution" }
+    }
+
     # Plain (non-interpolated) strings: parentheses are literal profile syntax.
     let profile = [
         "(version 1)"
