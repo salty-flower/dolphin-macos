@@ -42,11 +42,34 @@ NETWORK_ERRORS = (OSError, http.client.HTTPException)
 # Hosts that are slow or unreachable from CI runners (gmplib.org and the ftpmirror.gnu.org
 # redirector both timed out there), with mirrors of the same files. The pinned checksum
 # still decides whether a copy is the right one.
+# GNU URLs appear both with and without a /gnu/ prefix on ftpmirror.gnu.org (e.g.
+# libunistring vs gettext), so longest prefixes must be matched first.
 GNU_MIRRORS = ("https://ftp.gnu.org/gnu/", "https://mirrors.kernel.org/gnu/", "https://ftpmirror.gnu.org/")
-MIRRORS = {
+GNU_PREFIXES = (
+    "https://ftpmirror.gnu.org/gnu/",
+    "https://ftp.gnu.org/gnu/",
+    "https://mirrors.kernel.org/gnu/",
+    "https://www.mirrorservice.org/sites/ftp.gnu.org/gnu/",
+    "https://ftpmirror.gnu.org/",
+)
+MIRRORS: dict[str, tuple[str, ...]] = {
     "https://gmplib.org/download/gmp/": ("https://ftp.gnu.org/gnu/gmp/", "https://mirrors.kernel.org/gnu/gmp/"),
-    **{host: tuple(m for m in GNU_MIRRORS if m != host) for host in GNU_MIRRORS},
+    **{prefix: GNU_MIRRORS for prefix in GNU_PREFIXES},
 }
+
+
+def download_candidates(primary: str) -> list[str]:
+    """Primary URL followed by deduplicated mirror fallbacks (longest prefix first)."""
+    candidates = [primary]
+    for host, mirrors in MIRRORS.items():
+        if primary.startswith(host):
+            rest = primary[len(host) :]
+            for mirror in mirrors:
+                url = mirror + rest
+                if url not in candidates:
+                    candidates.append(url)
+            break
+    return candidates
 
 
 def entries(sources: str) -> dict[str, dict[str, str]]:
@@ -133,17 +156,12 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
             return "no pinned checksum to verify the archive against"
         if "checksum" in fields:
             return "its pinned checksum could not be read"
-    primary = url.split(" ")[0]
-    candidates = [primary] + [
-        mirror + primary[len(host) :]
-        for host, mirrors in MIRRORS.items()
-        if primary.startswith(host)
-        for mirror in mirrors
-    ]
-    problem = ""
+    candidates = download_candidates(url.split(" ")[0])
+    problems: list[str] = []
     for candidate in candidates:
         # A mirror can hand out a cut-off or stale copy now and then, so a mismatch is
         # retried before it counts; a host that stays down hands over to its mirror.
+        problem = ""
         for attempt in range(3):
             try:
                 download(candidate, target)
@@ -158,7 +176,9 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
             problem = f"{candidate} does not match the pinned {algorithm}"
             if attempt < 2:
                 time.sleep(5 * (attempt + 1))
-    return problem
+        if problem:
+            problems.append(problem)
+    return "; ".join(problems)
 
 
 def fetch(sources_file: Path, package_list: Path, out_dir: Path) -> int:
