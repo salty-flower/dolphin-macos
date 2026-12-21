@@ -7,9 +7,11 @@ This `KAbstractFileItemActionPlugin` adds a **Remove Quarantine** action to Dolp
 
 - **Visibility**: hidden when no selected item carries `com.apple.quarantine`.
   For directories and `.app` bundles whose outer attribute was already cleared, a bounded breadth-first probe (512 entries, 15 ms budget) checks children so inner quarantined payloads still surface the action.
+  On very large bundles where quarantined descendants sit beyond that bound, clearing the outer attribute can hide the action even though inner files remain quarantined.
 - **Plain files**: single top-level **Remove Quarantine** action that clears the attribute in one click.
 - **Directories and `.app` bundles**: submenu with **Recursive (Bundle & Contents)** and **Selected Item(s) Only**.
-- **Symlink safety**: every open, stat, and xattr call uses `O_SYMLINK` descriptors with `openat`, `fgetxattr`, and `fremovexattr`, so symlinks inside an untrusted directory or archive are never followed.
+- **Symlink and special-file safety**: every open, stat, and xattr call uses `O_SYMLINK | O_NONBLOCK` descriptors with `openat`, `fgetxattr`, and `fremovexattr`, so symlinks inside an untrusted directory or archive are never followed and named pipes (FIFOs) or other special files cannot hang Dolphin.
+- **Selection identity**: each selected root's device, inode, file type, and birth time are verified before removing `com.apple.quarantine`; if an item is replaced while the context menu is open, removal fails closed and reports an error.
 - **Feedback**: silent on success; shows an error dialog with per-path `strerror` details when removal fails (for example on read-only files).
 
 ## Build and check

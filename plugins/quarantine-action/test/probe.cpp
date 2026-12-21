@@ -179,7 +179,7 @@ int main(int argc, char **argv)
         err << "FAIL: could not create symlinks inside bundle\n";
         return 1;
     }
-    if (!setQuarantine(bundleDir) || !setQuarantine(innerBin) || !setQuarantine(fileLink)) {
+    if (!setQuarantine(bundleDir) || !setQuarantine(innerBin)) {
         err << "FAIL: could not quarantine bundle tree\n";
         return 1;
     }
@@ -209,11 +209,18 @@ int main(int argc, char **argv)
     }
     out << "PASS: 'Selected Item Only' stripped only the outer bundle\n";
 
-    // 3b. Re-open menu on Sample.app -> BFS probe finds innerBin and keeps menu visible!
+    // 3b. Re-open menu on Sample.app -> BFS probe finds innerBin (fileLink is
+    //     still clean here) and keeps the menu visible.
     buildContextMenu(menu, {bundleItem});
     bundleAct = findRemoveQuarantineAction(menu);
     if (!bundleAct || !bundleAct->menu()) {
         err << "FAIL: BFS probe did not detect quarantined inner binary when outer dir was clean\n";
+        return 1;
+    }
+
+    // Quarantine the symlink inode itself before testing recursive removal.
+    if (!setQuarantine(fileLink)) {
+        err << "FAIL: could not quarantine fileLink\n";
         return 1;
     }
 
@@ -275,6 +282,87 @@ int main(int argc, char **argv)
         return 1;
     }
     out << "PASS: permission error surfaced cleanly\n";
+
+    // 5. Folder containing a named pipe (FIFO) with no writer -> must not hang
+    //    during menu inspection or recursive removal, and still cleans siblings.
+    const QString fifoDir = tempDir.filePath(QStringLiteral("fifo-dir"));
+    const QString fifoPath = fifoDir + QStringLiteral("/pipe");
+    const QString fifoSibling = fifoDir + QStringLiteral("/payload.bin");
+    QDir().mkpath(fifoDir);
+    if (::mkfifo(QFile::encodeName(fifoPath).constData(), 0600) != 0) {
+        err << "FAIL: mkfifo failed\n";
+        return 1;
+    }
+    const KFileItem fifoDirItem(QUrl::fromLocalFile(fifoDir), QStringLiteral("inode/directory"), S_IFDIR);
+    buildContextMenu(menu, {fifoDirItem});
+    if (findRemoveQuarantineAction(menu) != nullptr) {
+        err << "FAIL: action was visible on clean FIFO folder\n";
+        return 1;
+    }
+    {
+        QFile f(fifoSibling);
+        if (!f.open(QIODevice::WriteOnly) || f.write("sibling") < 0 || !setQuarantine(fifoSibling)) {
+            err << "FAIL: could not prepare fifo sibling file\n";
+            return 1;
+        }
+    }
+    buildContextMenu(menu, {fifoDirItem});
+    QAction *fifoAct = findRemoveQuarantineAction(menu);
+    if (!fifoAct || !fifoAct->menu()) {
+        err << "FAIL: action missing on FIFO folder with quarantined sibling\n";
+        return 1;
+    }
+    fifoAct->menu()->actions().at(0)->trigger();
+    if (hasQuarantine(fifoSibling)) {
+        err << "FAIL: recursive removal did not clean sibling in FIFO folder\n";
+        return 1;
+    }
+    out << "PASS: FIFO folder inspected and cleaned without hanging\n";
+
+    // 6. Selected file replaced while context menu is open -> fail closed and
+    //    leave replacement quarantined.
+    const QString swapTarget = tempDir.filePath(QStringLiteral("swap-target.bin"));
+    const QString swapReplacement = tempDir.filePath(QStringLiteral("swap-replacement.bin"));
+    {
+        QFile f1(swapTarget);
+        QFile f2(swapReplacement);
+        if (!f1.open(QIODevice::WriteOnly) || f1.write("orig") < 0 || !setQuarantine(swapTarget)
+            || !f2.open(QIODevice::WriteOnly) || f2.write("repl") < 0 || !setQuarantine(swapReplacement)) {
+            err << "FAIL: could not prepare swap test files\n";
+            return 1;
+        }
+    }
+    capturedError.clear();
+    {
+        QMenu swapMenu;
+        KFileItemActions liveActions(&swapMenu);
+        QObject::connect(&liveActions, &KFileItemActions::error, &swapMenu, [&](const QString &msg) {
+            capturedError = msg;
+        });
+        liveActions.setParentWidget(&swapMenu);
+        const KFileItem swapItem(QUrl::fromLocalFile(swapTarget), QStringLiteral("application/octet-stream"), S_IFREG);
+        liveActions.setItemListProperties(KFileItemListProperties(KFileItemList{swapItem}));
+        liveActions.addActionsTo(&swapMenu, KFileItemActions::MenuActionSource::Plugins);
+        QAction *swapAct = findRemoveQuarantineAction(swapMenu);
+        if (!swapAct) {
+            err << "FAIL: action missing on swap-target.bin\n";
+            return 1;
+        }
+        if (::rename(QFile::encodeName(swapReplacement).constData(), QFile::encodeName(swapTarget).constData()) != 0) {
+            err << "FAIL: rename replacement over target failed\n";
+            return 1;
+        }
+        swapAct->trigger();
+    }
+    if (!hasQuarantine(swapTarget)) {
+        err << "FAIL: replacement file lost com.apple.quarantine after swap!\n";
+        return 1;
+    }
+    if (!capturedError.contains(QStringLiteral("swap-target.bin"))) {
+        err << "FAIL: expected swap error mentioning swap-target.bin, got: " << capturedError << "\n";
+        return 1;
+    }
+    out << "PASS: replaced selection failed closed\n";
 
     return 0;
 }

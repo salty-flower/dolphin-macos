@@ -125,16 +125,58 @@ bool isDotOrDotDot(const char *name)
     return name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
 }
 
+bool isSupportedType(mode_t mode)
+{
+    return S_ISREG(mode) || S_ISDIR(mode) || S_ISLNK(mode);
+}
+
+bool isSupportedDirentType(unsigned char type)
+{
+    return type == DT_REG || type == DT_DIR || type == DT_LNK || type == DT_UNKNOWN;
+}
+
+struct FileIdentity {
+    dev_t dev = 0;
+    ino_t ino = 0;
+    mode_t type = 0;
+    time_t birthSec = 0;
+    long birthNsec = 0;
+
+    bool operator==(const FileIdentity &other) const
+    {
+        return dev == other.dev && ino == other.ino && type == other.type
+            && birthSec == other.birthSec && birthNsec == other.birthNsec;
+    }
+};
+
+FileIdentity identityFromStat(const struct stat &st)
+{
+    return {
+        st.st_dev,
+        st.st_ino,
+        static_cast<mode_t>(st.st_mode & S_IFMT),
+        st.st_birthtimespec.tv_sec,
+        st.st_birthtimespec.tv_nsec,
+    };
+}
+
+struct SelectedItem {
+    QString path;
+    FileIdentity identity;
+};
+
 // On Darwin, O_SYMLINK opens a symlink inode itself without following the
 // final path component (combining O_NOFOLLOW with O_SYMLINK returns ELOOP).
+// O_NONBLOCK prevents hanging on FIFOs (named pipes with no writer) before
+// fstat() can filter out unsupported special files.
 // O_EVTONLY is the fallback for execute-only (0111) or write-only (0200)
 // non-directory files whose owner can still inspect or strip xattrs.
 int openRootNoFollow(const QByteArray &encodedPath)
 {
-    int fd = ::open(encodedPath.constData(), O_RDONLY | O_SYMLINK | O_CLOEXEC);
+    int fd = ::open(encodedPath.constData(), O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
 #ifdef O_EVTONLY
     if (fd < 0 && errno == EACCES) {
-        fd = ::open(encodedPath.constData(), O_EVTONLY | O_SYMLINK | O_CLOEXEC);
+        fd = ::open(encodedPath.constData(), O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
     }
 #endif
     return fd;
@@ -142,10 +184,10 @@ int openRootNoFollow(const QByteArray &encodedPath)
 
 int openChildNoFollow(int dirFd, const char *name)
 {
-    int fd = ::openat(dirFd, name, O_RDONLY | O_SYMLINK | O_CLOEXEC);
+    int fd = ::openat(dirFd, name, O_RDONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
 #ifdef O_EVTONLY
     if (fd < 0 && errno == EACCES) {
-        fd = ::openat(dirFd, name, O_EVTONLY | O_SYMLINK | O_CLOEXEC);
+        fd = ::openat(dirFd, name, O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
     }
 #endif
     return fd;
@@ -171,7 +213,7 @@ QString formatErrno(const QString &displayPath, int err)
 }
 
 struct SelectionInspection {
-    QStringList localPaths;
+    QList<SelectedItem> items;
     bool anyDirectory = false;
     bool anyQuarantined = false;
 };
@@ -183,33 +225,38 @@ SelectionInspection inspectSelection(const QList<QUrl> &urls)
         return result;
     }
 
+    QStringList localPaths;
     for (const QUrl &url : urls) {
         if (!url.isLocalFile()) {
             return {};
         }
         const QString local = url.toLocalFile();
         if (!local.isEmpty()) {
-            result.localPaths.append(local);
+            localPaths.append(local);
         }
     }
-    if (result.localPaths.isEmpty()) {
+    if (localPaths.isEmpty()) {
         return {};
     }
 
     std::deque<UniqueFd> dirQueue;
     std::set<InodeKey> visitedDirs;
 
-    for (const QString &path : std::as_const(result.localPaths)) {
+    for (const QString &path : std::as_const(localPaths)) {
         UniqueFd fd(openRootNoFollow(QFile::encodeName(path)));
         if (fd.get() < 0) {
             continue;
         }
+        struct stat st {
+        };
+        if (::fstat(fd.get(), &st) != 0 || !isSupportedType(st.st_mode)) {
+            continue;
+        }
+        result.items.append({path, identityFromStat(st)});
         if (!result.anyQuarantined && hasQuarantineFd(fd.get())) {
             result.anyQuarantined = true;
         }
-        struct stat st {
-        };
-        if (::fstat(fd.get(), &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (S_ISDIR(st.st_mode)) {
             result.anyDirectory = true;
             if (!result.anyQuarantined && visitedDirs.insert({st.st_dev, st.st_ino}).second) {
                 dirQueue.push_back(std::move(fd));
@@ -231,13 +278,15 @@ SelectionInspection inspectSelection(const QList<QUrl> &urls)
         UniqueFd dirFd = std::move(dirQueue.front());
         dirQueue.pop_front();
 
-        UniqueDir dir(::fdopendir(dirFd.release()));
-        if (!dir) {
+        DIR *rawDir = ::fdopendir(dirFd.get());
+        if (!rawDir) {
             continue;
         }
+        dirFd.release();
+        UniqueDir dir(rawDir);
 
         while (struct dirent *entry = ::readdir(dir.get())) {
-            if (isDotOrDotDot(entry->d_name)) {
+            if (isDotOrDotDot(entry->d_name) || !isSupportedDirentType(entry->d_type)) {
                 continue;
             }
             ++inspected;
@@ -249,11 +298,26 @@ SelectionInspection inspectSelection(const QList<QUrl> &urls)
             if (childFd.get() < 0) {
                 continue;
             }
+            if (entry->d_type == DT_UNKNOWN) {
+                struct stat st {
+                };
+                if (::fstat(childFd.get(), &st) != 0 || !isSupportedType(st.st_mode)) {
+                    continue;
+                }
+                if (hasQuarantineFd(childFd.get())) {
+                    result.anyQuarantined = true;
+                    return result;
+                }
+                if (S_ISDIR(st.st_mode) && visitedDirs.insert({st.st_dev, st.st_ino}).second) {
+                    dirQueue.push_back(std::move(childFd));
+                }
+                continue;
+            }
             if (hasQuarantineFd(childFd.get())) {
                 result.anyQuarantined = true;
                 return result;
             }
-            if (entry->d_type == DT_DIR || entry->d_type == DT_UNKNOWN) {
+            if (entry->d_type == DT_DIR) {
                 struct stat st {
                 };
                 if (::fstat(childFd.get(), &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -270,31 +334,32 @@ SelectionInspection inspectSelection(const QList<QUrl> &urls)
 
 void stripOpenFd(UniqueFd fd, const QString &displayPath, bool recursive, std::set<InodeKey> &visitedDirs, QStringList &errors)
 {
-    if (::fremovexattr(fd.get(), kQuarantineAttr, 0) < 0 && errno != ENOATTR) {
-        errors.append(formatErrno(displayPath, errno));
-    }
-    if (!recursive) {
-        return;
-    }
-
     struct stat st {
     };
     if (::fstat(fd.get(), &st) < 0) {
         errors.append(formatErrno(displayPath, errno));
         return;
     }
-    if (!S_ISDIR(st.st_mode)) {
+    if (!isSupportedType(st.st_mode)) {
+        return;
+    }
+    if (::fremovexattr(fd.get(), kQuarantineAttr, 0) < 0 && errno != ENOATTR) {
+        errors.append(formatErrno(displayPath, errno));
+    }
+    if (!recursive || !S_ISDIR(st.st_mode)) {
         return;
     }
     if (!visitedDirs.insert({st.st_dev, st.st_ino}).second) {
         return;
     }
 
-    UniqueDir dir(::fdopendir(fd.release()));
-    if (!dir) {
+    DIR *rawDir = ::fdopendir(fd.get());
+    if (!rawDir) {
         errors.append(formatErrno(displayPath, errno));
         return;
     }
+    fd.release();
+    UniqueDir dir(rawDir);
 
     for (;;) {
         errno = 0;
@@ -305,7 +370,7 @@ void stripOpenFd(UniqueFd fd, const QString &displayPath, bool recursive, std::s
             }
             break;
         }
-        if (isDotOrDotDot(entry->d_name)) {
+        if (isDotOrDotDot(entry->d_name) || !isSupportedDirentType(entry->d_type)) {
             continue;
         }
 
@@ -329,20 +394,30 @@ void stripOpenFd(UniqueFd fd, const QString &displayPath, bool recursive, std::s
     }
 }
 
-QStringList removeQuarantine(const QStringList &paths, bool recursive)
+QStringList removeQuarantine(const QList<SelectedItem> &items, bool recursive)
 {
     QStringList errors;
     std::set<InodeKey> visitedDirs;
 
-    for (const QString &path : paths) {
-        UniqueFd fd(openRootNoFollow(QFile::encodeName(path)));
+    for (const SelectedItem &item : items) {
+        UniqueFd fd(openRootNoFollow(QFile::encodeName(item.path)));
         if (fd.get() < 0) {
             if (errno != ENOENT) {
-                errors.append(formatErrno(path, errno));
+                errors.append(formatErrno(item.path, errno));
             }
             continue;
         }
-        stripOpenFd(std::move(fd), path, recursive, visitedDirs, errors);
+        struct stat st {
+        };
+        if (::fstat(fd.get(), &st) < 0) {
+            errors.append(formatErrno(item.path, errno));
+            continue;
+        }
+        if (!(identityFromStat(st) == item.identity)) {
+            errors.append(QStringLiteral("%1: item changed since the context menu opened").arg(item.path));
+            continue;
+        }
+        stripOpenFd(std::move(fd), item.path, recursive, visitedDirs, errors);
     }
 
     return errors;
@@ -380,10 +455,10 @@ public:
         const QIcon icon = QIcon::fromTheme(QStringLiteral("unlock"));
         const QPointer<QWidget> dialogParent(parentWidget);
         const QPointer<QuarantineFileItemAction> self(this);
-        const QStringList paths = selection.localPaths;
+        const QList<SelectedItem> items = selection.items;
 
-        auto runRemoval = [self, paths, dialogParent](bool recursive) {
-            const QStringList errors = removeQuarantine(paths, recursive);
+        auto runRemoval = [self, items, dialogParent](bool recursive) {
+            const QStringList errors = removeQuarantine(items, recursive);
             if (errors.isEmpty()) {
                 return;
             }
@@ -416,7 +491,7 @@ public:
         });
 
         const QString shallowLabel =
-            paths.size() > 1 ? QStringLiteral("Selected Items Only") : QStringLiteral("Selected Item Only");
+            items.size() > 1 ? QStringLiteral("Selected Items Only") : QStringLiteral("Selected Item Only");
         QAction *shallowAction = subMenu->addAction(shallowLabel);
         connect(shallowAction, &QAction::triggered, shallowAction, [runRemoval]() {
             runRemoval(false);
