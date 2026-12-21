@@ -174,6 +174,7 @@ Dolphin $version for macOS (arm64), built from KDE Craft blueprints at \`${bluep
 
 - Qt: \`qtbase\` rebuilt with the macOS accessibility patches in \`patches/qtbase\`.
 - Thumbnails: Quick Look for video, PDF and Office files; FFmpeg is not included.
-- Source: \`SOURCES.txt\` (also inside the app, \`Contents/Resources/licenses\`) names the upstream source archive and checksum of every shipped package; \`Dolphin-sources.tar.xz\` holds our patches, plugin, recipe overrides and build scripts, the archives of the packages built on the runner, and the archives of every package with no third-party-server option (the KDE packages, libgit2, cairo, taglib).
+- Context menu: Remove Quarantine clears \`com.apple.quarantine\` on selected files, folders and \`.app\` bundles without following symlinks.
+- Source: \`SOURCES.txt\` (also inside the app, \`Contents/Resources/licenses\`) names the upstream source archive and checksum of every shipped package; \`Dolphin-sources.tar.xz\` holds our patches, plugins, recipe overrides and build scripts, the archives of the packages built on the runner, and the archives of every package with no third-party-server option (the KDE packages, libgit2, cairo, taglib).
 - Verify: \`shasum -a 256 -c $asset.sha256\`.
 NOTES

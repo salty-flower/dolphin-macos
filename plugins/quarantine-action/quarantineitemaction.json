@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Icon": "unlock",
+        "MimeTypes": [
+            "application/octet-stream",
+            "inode/directory",
+            "inode/symlink",
+            "text/plain"
+        ],
+        "Name": "Remove Quarantine"
+    }
+}

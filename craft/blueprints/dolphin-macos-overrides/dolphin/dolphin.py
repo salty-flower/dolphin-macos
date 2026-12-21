@@ -60,6 +60,8 @@ class subinfo(info.infoclass):
         self.runtimeDependencies["kde/plasma/breeze"] = None
         # thumbnails for video, PDF and Office files through macOS Quick Look
         self.runtimeDependencies["kde/applications/quicklook-thumbnailer"] = None
+        # context-menu action to strip macOS com.apple.quarantine without following symlinks
+        self.runtimeDependencies["kde/applications/quarantine-action"] = None
 
 
 class TarAppPackager(MacBasePackager):

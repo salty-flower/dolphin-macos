@@ -36,9 +36,13 @@ OUR_PACKAGES = {
     "libs/qt6/qtbase": "built on the runner from the archive below plus patches/qtbase (in Dolphin-sources.tar.xz)",
     "kde/applications/dolphin": "built on the runner; recipe override in blueprints/craft (in Dolphin-sources.tar.xz)",
     "kde/applications/quicklook-thumbnailer": "this repository, plugins/quicklook-thumbnailer (in Dolphin-sources.tar.xz)",
+    "kde/applications/quarantine-action": "this repository, plugins/quarantine-action (in Dolphin-sources.tar.xz)",
 }
 
-THIS_REPOSITORY = {"kde/applications/quicklook-thumbnailer"}
+THIS_REPOSITORY = {
+    "kde/applications/quicklook-thumbnailer",
+    "kde/applications/quarantine-action",
+}
 
 # Bundle paths no Craft package owns: written by the packaging itself.
 GENERATED = (
@@ -146,7 +150,7 @@ def craft_get(craft_root: Path, attribute: str, packages: list[str]) -> list[dic
 
 
 def resolve(craft_root: Path, packages: dict[str, str]) -> dict[str, dict[str, dict]]:
-    # The Quick Look plugin has no upstream recipe to ask.
+    # First-party plugins have no upstream recipe to ask.
     names = sorted(n for n in packages if n not in THIS_REPOSITORY)
     table: dict[str, dict[str, dict]] = {name: {} for name in packages}
     for attribute in ATTRIBUTES:

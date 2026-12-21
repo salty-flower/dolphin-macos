@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//
+// End-to-end verification probe for quarantineitemaction.so against Dolphin.app's
+// KF6 libraries: loads the plugin through KFileItemActions (the exact code path
+// Dolphin's context menu uses) and exercises visibility, file vs directory menu
+// shape, shallow vs recursive removal, symlink escape prevention, and error
+// reporting.
+//
+//   quarantine-action-probe <plugin.so>
+
+#include <KAbstractFileItemActionPlugin>
+#include <KFileItem>
+#include <KFileItemActions>
+#include <KFileItemListProperties>
+#include <KPluginFactory>
+#include <KPluginMetaData>
+
+#include <QAction>
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QMenu>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <QUrl>
+
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+
+namespace
+{
+constexpr const char kAttr[] = "com.apple.quarantine";
+constexpr const char kPayload[] = "0081;67660000;Safari;";
+
+bool setQuarantine(const QString &path)
+{
+    const QByteArray enc = QFile::encodeName(path);
+    return ::setxattr(enc.constData(), kAttr, kPayload, sizeof(kPayload) - 1, 0, XATTR_NOFOLLOW) == 0;
+}
+
+bool hasQuarantine(const QString &path)
+{
+    const QByteArray enc = QFile::encodeName(path);
+    return ::getxattr(enc.constData(), kAttr, nullptr, 0, 0, XATTR_NOFOLLOW) >= 0;
+}
+
+QAction *findRemoveQuarantineAction(QMenu &menu)
+{
+    for (QAction *act : menu.actions()) {
+        if (act->text().remove(QLatin1Char('&')) == QLatin1String("Remove Quarantine")) {
+            return act;
+        }
+    }
+    return nullptr;
+}
+
+void buildContextMenu(QMenu &menu, const QList<KFileItem> &items)
+{
+    menu.clear();
+    KFileItemActions itemActions(&menu);
+    itemActions.setParentWidget(&menu);
+    itemActions.setItemListProperties(KFileItemListProperties(KFileItemList(items)));
+    itemActions.addActionsTo(&menu, KFileItemActions::MenuActionSource::Plugins);
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    qputenv("QUARANTINE_ACTION_NONMODAL_ERRORS", "1");
+    QApplication app(argc, argv);
+    QTextStream err(stderr);
+    QTextStream out(stdout);
+
+    if (argc < 2) {
+        err << "usage: quarantine-action-probe <plugin.so>\n";
+        return 2;
+    }
+
+    const QString pluginPath = QString::fromLocal8Bit(argv[1]);
+    const KPluginMetaData meta(pluginPath);
+    if (!meta.isValid()) {
+        err << "FAIL: invalid KPluginMetaData in " << pluginPath << "\n";
+        return 1;
+    }
+    auto loaded = KPluginFactory::instantiatePlugin<KAbstractFileItemActionPlugin>(meta);
+    if (!loaded) {
+        err << "FAIL: instantiatePlugin failed: " << loaded.errorString << "\n";
+        return 1;
+    }
+    out << "PASS: instantiated plugin '" << meta.name() << "' (icon=" << meta.iconName() << ")\n";
+
+    QTemporaryDir tempDir;
+    if (!tempDir.isValid()) {
+        err << "FAIL: QTemporaryDir creation failed\n";
+        return 1;
+    }
+
+    // 1. Clean plain file -> menu item hidden.
+    const QString cleanFile = tempDir.filePath(QStringLiteral("clean.txt"));
+    {
+        QFile f(cleanFile);
+        if (!f.open(QIODevice::WriteOnly) || f.write("hello") < 0) {
+            err << "FAIL: could not write clean.txt\n";
+            return 1;
+        }
+    }
+    const KFileItem cleanItem(QUrl::fromLocalFile(cleanFile), QStringLiteral("text/plain"), S_IFREG);
+    QMenu menu;
+    buildContextMenu(menu, {cleanItem});
+    if (findRemoveQuarantineAction(menu) != nullptr) {
+        err << "FAIL: action was visible on a clean file\n";
+        return 1;
+    }
+    out << "PASS: hidden on clean file\n";
+
+    // 2. Quarantined plain file -> flat top-level action (no submenu), 1-click strips it.
+    if (!setQuarantine(cleanFile) || !hasQuarantine(cleanFile)) {
+        err << "FAIL: setxattr on plain file failed\n";
+        return 1;
+    }
+    buildContextMenu(menu, {cleanItem});
+    QAction *fileAct = findRemoveQuarantineAction(menu);
+    if (!fileAct) {
+        err << "FAIL: action missing on quarantined plain file\n";
+        return 1;
+    }
+    if (fileAct->menu() != nullptr) {
+        err << "FAIL: plain file should not have a submenu\n";
+        return 1;
+    }
+    fileAct->trigger();
+    if (hasQuarantine(cleanFile)) {
+        err << "FAIL: plain file still quarantined after trigger\n";
+        return 1;
+    }
+    buildContextMenu(menu, {cleanItem});
+    if (findRemoveQuarantineAction(menu) != nullptr) {
+        err << "FAIL: action remained visible after plain file was cleaned\n";
+        return 1;
+    }
+    out << "PASS: flat 1-click removal on plain file\n";
+
+    // 3. Directory / .app bundle with inner binary + external symlink escape attempt.
+    const QString outsideTarget = tempDir.filePath(QStringLiteral("outside-secret.bin"));
+    {
+        QFile f(outsideTarget);
+        if (!f.open(QIODevice::WriteOnly) || f.write("outside") < 0 || !setQuarantine(outsideTarget)) {
+            err << "FAIL: could not prepare outside symlink target\n";
+            return 1;
+        }
+    }
+    const QString outsideDir = tempDir.filePath(QStringLiteral("outside-dir"));
+    const QString outsideDirChild = outsideDir + QStringLiteral("/nested.bin");
+    QDir().mkpath(outsideDir);
+    {
+        QFile f(outsideDirChild);
+        if (!f.open(QIODevice::WriteOnly) || f.write("nested") < 0 || !setQuarantine(outsideDirChild)) {
+            err << "FAIL: could not prepare outside directory target\n";
+            return 1;
+        }
+    }
+
+    const QString bundleDir = tempDir.filePath(QStringLiteral("Sample.app"));
+    const QString macosDir = bundleDir + QStringLiteral("/Contents/MacOS");
+    const QString innerBin = macosDir + QStringLiteral("/Sample");
+    const QString fileLink = bundleDir + QStringLiteral("/Contents/escape-file");
+    const QString dirLink = bundleDir + QStringLiteral("/Contents/escape-dir");
+    QDir().mkpath(macosDir);
+    {
+        QFile f(innerBin);
+        if (!f.open(QIODevice::WriteOnly) || f.write("macho") < 0) {
+            err << "FAIL: could not create inner binary\n";
+            return 1;
+        }
+    }
+    if (::symlink(QFile::encodeName(outsideTarget).constData(), QFile::encodeName(fileLink).constData()) != 0
+        || ::symlink(QFile::encodeName(outsideDir).constData(), QFile::encodeName(dirLink).constData()) != 0) {
+        err << "FAIL: could not create symlinks inside bundle\n";
+        return 1;
+    }
+    if (!setQuarantine(bundleDir) || !setQuarantine(innerBin) || !setQuarantine(fileLink)) {
+        err << "FAIL: could not quarantine bundle tree\n";
+        return 1;
+    }
+
+    const KFileItem bundleItem(QUrl::fromLocalFile(bundleDir), QStringLiteral("inode/directory"), S_IFDIR);
+    buildContextMenu(menu, {bundleItem});
+    QAction *bundleAct = findRemoveQuarantineAction(menu);
+    if (!bundleAct || !bundleAct->menu()) {
+        err << "FAIL: directory/bundle selection did not expose a submenu\n";
+        return 1;
+    }
+    const QList<QAction *> subActions = bundleAct->menu()->actions();
+    if (subActions.size() != 2) {
+        err << "FAIL: expected 2 submenu actions, got " << subActions.size() << "\n";
+        return 1;
+    }
+
+    // 3a. Trigger "Selected Item Only" -> outer Sample.app cleared, inner binary still quarantined.
+    subActions.at(1)->trigger();
+    if (hasQuarantine(bundleDir)) {
+        err << "FAIL: Selected Item Only did not strip outer bundle directory\n";
+        return 1;
+    }
+    if (!hasQuarantine(innerBin)) {
+        err << "FAIL: Selected Item Only stripped inner binary when it should not\n";
+        return 1;
+    }
+    out << "PASS: 'Selected Item Only' stripped only the outer bundle\n";
+
+    // 3b. Re-open menu on Sample.app -> BFS probe finds innerBin and keeps menu visible!
+    buildContextMenu(menu, {bundleItem});
+    bundleAct = findRemoveQuarantineAction(menu);
+    if (!bundleAct || !bundleAct->menu()) {
+        err << "FAIL: BFS probe did not detect quarantined inner binary when outer dir was clean\n";
+        return 1;
+    }
+
+    // 3c. Trigger "Recursive (Bundle & Contents)" -> innerBin and symlink inode cleared,
+    //     but external symlink targets (outsideTarget and outsideDirChild) remain untouched!
+    bundleAct->menu()->actions().at(0)->trigger();
+    if (hasQuarantine(innerBin) || hasQuarantine(fileLink)) {
+        err << "FAIL: Recursive removal left quarantine inside bundle\n";
+        return 1;
+    }
+    if (!hasQuarantine(outsideTarget) || !hasQuarantine(outsideDirChild)) {
+        err << "FAIL: Recursive removal followed a symlink outside the bundle!\n";
+        return 1;
+    }
+
+    buildContextMenu(menu, {bundleItem});
+    if (findRemoveQuarantineAction(menu) != nullptr) {
+        err << "FAIL: action still visible on fully cleaned bundle\n";
+        return 1;
+    }
+    out << "PASS: 'Recursive' cleaned bundle contents without crossing symlinks\n";
+
+    // 4. Read-only (0444) quarantined file -> still offered, and failure surfaces error details.
+    const QString lockedFile = tempDir.filePath(QStringLiteral("locked.bin"));
+    {
+        QFile f(lockedFile);
+        if (!f.open(QIODevice::WriteOnly) || f.write("locked") < 0 || !setQuarantine(lockedFile)) {
+            err << "FAIL: could not prepare locked.bin\n";
+            return 1;
+        }
+    }
+    if (::chmod(QFile::encodeName(lockedFile).constData(), 0444) != 0) {
+        err << "FAIL: chmod 0444 failed\n";
+        return 1;
+    }
+
+    QString capturedError;
+    {
+        QMenu errMenu;
+        KFileItemActions liveActions(&errMenu);
+        QObject::connect(&liveActions, &KFileItemActions::error, &errMenu, [&](const QString &msg) {
+            capturedError = msg;
+        });
+        liveActions.setParentWidget(&errMenu);
+        const KFileItem lockedItem(QUrl::fromLocalFile(lockedFile), QStringLiteral("application/octet-stream"), S_IFREG);
+        liveActions.setItemListProperties(KFileItemListProperties(KFileItemList{lockedItem}));
+        liveActions.addActionsTo(&errMenu, KFileItemActions::MenuActionSource::Plugins);
+        QAction *lockedAct = findRemoveQuarantineAction(errMenu);
+        if (!lockedAct) {
+            err << "FAIL: action missing on read-only 0444 quarantined file\n";
+            ::chmod(QFile::encodeName(lockedFile).constData(), 0644);
+            return 1;
+        }
+        lockedAct->trigger();
+    }
+    ::chmod(QFile::encodeName(lockedFile).constData(), 0644);
+    if (!capturedError.contains(QStringLiteral("locked.bin"))) {
+        err << "FAIL: expected error report mentioning locked.bin, got: " << capturedError << "\n";
+        return 1;
+    }
+    out << "PASS: permission error surfaced cleanly\n";
+
+    return 0;
+}

@@ -22,6 +22,7 @@ A daily workflow decides whether a build is needed; a build is a Craft run on a 
 | --- | --- |
 | `qtbase` + six patches ([`patches/qtbase`](patches/qtbase)) | Qt 6.12.1's macOS accessibility bridge raises `NSRangeException` when a file view changes selection while an assistive client (voice input, Karabiner, a screen reader) is attached; the fixes are on Qt's 6.12 branch but in no release |
 | Quick Look thumbnails ([`plugins/quicklook-thumbnailer`](plugins/quicklook-thumbnailer)) | Video, PDF and Office previews; FFmpeg is not shipped ([NOTICE](NOTICE)) |
+| Remove Quarantine action ([`plugins/quarantine-action`](plugins/quarantine-action)) | Context-menu action to clear `com.apple.quarantine` on downloaded files, folders and `.app` bundles without following symlinks |
 | Relocatable, no D-Bus | Trash, KIO workers and the MIME database work from inside `Dolphin.app` |
 | Slimmed | CLI tools, development files and Qt helpers are dropped |
 
@@ -38,9 +39,10 @@ The patches touch only `.mm` and `.cpp` files, so KDE's cached packages stay lin
 | Path | Purpose |
 | --- | --- |
 | `craft/craft-revision.txt` | Craft revision every build uses |
-| `craft/blueprints/dolphin-macos-overrides` | Dolphin and Quick Look blueprints overriding upstream |
+| `craft/blueprints/dolphin-macos-overrides` | Dolphin and plugin blueprints overriding upstream |
 | `patches/qtbase` | Patch queue applied before `qtbase` compiles |
 | `plugins/quicklook-thumbnailer` | KIO thumbnail plugin and its probes |
+| `plugins/quarantine-action` | KIO context-menu plugin for removing `com.apple.quarantine` and its probe |
 | `tools/poll.sh`, `tools/fingerprint.sh` | Build-or-not decision |
 | `tools/build.sh` | Build, package, post-process, check |
 | `tools/postprocess-bundle.nu`, `tools/check-bundle.nu` | Bundle identity, MIME database, signing; relocation check |

@@ -17,6 +17,8 @@ Our own files
 -------------
 - plugins/quicklook-thumbnailer: LGPL-2.1-or-later.
   KIO thumbnail plugin that asks macOS Quick Look for video, PDF and Office previews.
+- plugins/quarantine-action: LGPL-2.1-or-later.
+  KIO file-item action plugin that strips macOS com.apple.quarantine without following symlinks.
 - Everything else (CI, scripts, blueprint overrides): BSD-2-Clause, see LICENSE.
 - patches/qtbase: Qt project code, under Qt's licences.
 
@@ -39,5 +41,5 @@ Components licensed "or later" are used under GPL-3.0 or LGPL-3.0 for this.
 Components that offer no version-3 option (GPL-2.0-only, LGPL-2.0-only, LGPL-2.1-only: libgit2, cairo, taglib and the KDE packages, listed in tools/source-included.txt) have their archive in Dolphin-sources.tar.xz instead, so the source sits where the binary does.
 - SOURCES.txt, next to this file and attached to the release, names each upstream package in the bundle with its exact source archive and checksum (or git revision), and the Craft recipe that builds it.
   The archives are served by their upstream projects (download.kde.org, download.qt.io, invent.kde.org and the other hosts listed there).
-- Dolphin-sources.tar.xz, attached to the release, holds what is ours (the qtbase patches, the Quick Look plugin, the recipe overrides, the build scripts and workflows), the archives of the packages built on the runner (Qt's qtbase, Dolphin) and the archives named in tools/source-included.txt.
+- Dolphin-sources.tar.xz, attached to the release, holds what is ours (the qtbase patches, the Quick Look and Remove Quarantine plugins, the recipe overrides, the build scripts and workflows), the archives of the packages built on the runner (Qt's qtbase, Dolphin) and the archives named in tools/source-included.txt.
 - Each published release and its SOURCES.txt stay available for as long as the release is published.

@@ -55,6 +55,11 @@ def main [app: path, craft_root: string] {
         error make { msg: $"the Quick Look thumbnail plugin is missing: ($thumbnailer)" }
     }
 
+    let quarantine_action = ($contents | path join "PlugIns" "kf6" "kfileitemaction" "quarantineitemaction.so")
+    if not ($quarantine_action | path exists) {
+        error make { msg: $"the Remove Quarantine plugin is missing: ($quarantine_action)" }
+    }
+
     # The source pointers travel with the binary (GPL-3.0 section 6(d)).
     let licenses = ($contents | path join "Resources" "licenses")
     let sources = ($licenses | path join "SOURCES.txt")
