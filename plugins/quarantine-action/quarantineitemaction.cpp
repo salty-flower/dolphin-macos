@@ -214,6 +214,7 @@ QString formatErrno(const QString &displayPath, int err)
 
 struct SelectionInspection {
     QList<SelectedItem> items;
+    QStringList skippedErrors;
     bool anyDirectory = false;
     bool anyQuarantined = false;
 };
@@ -245,11 +246,19 @@ SelectionInspection inspectSelection(const QList<QUrl> &urls)
     for (const QString &path : std::as_const(localPaths)) {
         UniqueFd fd(openRootNoFollow(QFile::encodeName(path)));
         if (fd.get() < 0) {
+            if (errno != ENOENT) {
+                result.skippedErrors.append(formatErrno(path, errno));
+            }
             continue;
         }
         struct stat st {
         };
-        if (::fstat(fd.get(), &st) != 0 || !isSupportedType(st.st_mode)) {
+        if (::fstat(fd.get(), &st) != 0) {
+            result.skippedErrors.append(formatErrno(path, errno));
+            continue;
+        }
+        if (!isSupportedType(st.st_mode)) {
+            result.skippedErrors.append(QStringLiteral("%1: unsupported file type").arg(path));
             continue;
         }
         result.items.append({path, identityFromStat(st)});
@@ -286,12 +295,15 @@ SelectionInspection inspectSelection(const QList<QUrl> &urls)
         UniqueDir dir(rawDir);
 
         while (struct dirent *entry = ::readdir(dir.get())) {
-            if (isDotOrDotDot(entry->d_name) || !isSupportedDirentType(entry->d_type)) {
+            if (isDotOrDotDot(entry->d_name)) {
                 continue;
             }
             ++inspected;
             if (inspected > kProbeMaxEntries || ((inspected & 31) == 0 && std::chrono::steady_clock::now() >= deadline)) {
                 return result;
+            }
+            if (!isSupportedDirentType(entry->d_type)) {
+                continue;
             }
 
             UniqueFd childFd(openChildNoFollow(::dirfd(dir.get()), entry->d_name));
@@ -394,17 +406,15 @@ void stripOpenFd(UniqueFd fd, const QString &displayPath, bool recursive, std::s
     }
 }
 
-QStringList removeQuarantine(const QList<SelectedItem> &items, bool recursive)
+QStringList removeQuarantine(const QList<SelectedItem> &items, bool recursive, const QStringList &initialErrors)
 {
-    QStringList errors;
+    QStringList errors = initialErrors;
     std::set<InodeKey> visitedDirs;
 
     for (const SelectedItem &item : items) {
         UniqueFd fd(openRootNoFollow(QFile::encodeName(item.path)));
         if (fd.get() < 0) {
-            if (errno != ENOENT) {
-                errors.append(formatErrno(item.path, errno));
-            }
+            errors.append(formatErrno(item.path, errno));
             continue;
         }
         struct stat st {
@@ -456,9 +466,10 @@ public:
         const QPointer<QWidget> dialogParent(parentWidget);
         const QPointer<QuarantineFileItemAction> self(this);
         const QList<SelectedItem> items = selection.items;
+        const QStringList skippedErrors = selection.skippedErrors;
 
-        auto runRemoval = [self, items, dialogParent](bool recursive) {
-            const QStringList errors = removeQuarantine(items, recursive);
+        auto runRemoval = [self, items, skippedErrors, dialogParent](bool recursive) {
+            const QStringList errors = removeQuarantine(items, recursive, skippedErrors);
             if (errors.isEmpty()) {
                 return;
             }

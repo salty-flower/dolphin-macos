@@ -24,12 +24,45 @@
 #include <QTextStream>
 #include <QUrl>
 
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
 namespace
 {
+void handleFifoWatchdog(int)
+{
+    static constexpr const char msg[] = "FAIL: FIFO test timed out\n";
+    (void)::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    ::_exit(1);
+}
+
+class AlarmGuard
+{
+public:
+    explicit AlarmGuard(unsigned seconds)
+    {
+        struct sigaction act {
+        };
+        act.sa_handler = handleFifoWatchdog;
+        sigemptyset(&act.sa_mask);
+        ::sigaction(SIGALRM, &act, &m_prev);
+        ::alarm(seconds);
+    }
+    ~AlarmGuard()
+    {
+        ::alarm(0);
+        ::sigaction(SIGALRM, &m_prev, nullptr);
+    }
+    AlarmGuard(const AlarmGuard &) = delete;
+    AlarmGuard &operator=(const AlarmGuard &) = delete;
+
+private:
+    struct sigaction m_prev {
+    };
+};
+
 constexpr const char kAttr[] = "com.apple.quarantine";
 constexpr const char kPayload[] = "0081;67660000;Safari;";
 
@@ -285,37 +318,40 @@ int main(int argc, char **argv)
 
     // 5. Folder containing a named pipe (FIFO) with no writer -> must not hang
     //    during menu inspection or recursive removal, and still cleans siblings.
-    const QString fifoDir = tempDir.filePath(QStringLiteral("fifo-dir"));
-    const QString fifoPath = fifoDir + QStringLiteral("/pipe");
-    const QString fifoSibling = fifoDir + QStringLiteral("/payload.bin");
-    QDir().mkpath(fifoDir);
-    if (::mkfifo(QFile::encodeName(fifoPath).constData(), 0600) != 0) {
-        err << "FAIL: mkfifo failed\n";
-        return 1;
-    }
-    const KFileItem fifoDirItem(QUrl::fromLocalFile(fifoDir), QStringLiteral("inode/directory"), S_IFDIR);
-    buildContextMenu(menu, {fifoDirItem});
-    if (findRemoveQuarantineAction(menu) != nullptr) {
-        err << "FAIL: action was visible on clean FIFO folder\n";
-        return 1;
-    }
     {
-        QFile f(fifoSibling);
-        if (!f.open(QIODevice::WriteOnly) || f.write("sibling") < 0 || !setQuarantine(fifoSibling)) {
-            err << "FAIL: could not prepare fifo sibling file\n";
+        AlarmGuard watchdog(5);
+        const QString fifoDir = tempDir.filePath(QStringLiteral("fifo-dir"));
+        const QString fifoPath = fifoDir + QStringLiteral("/pipe");
+        const QString fifoSibling = fifoDir + QStringLiteral("/payload.bin");
+        QDir().mkpath(fifoDir);
+        if (::mkfifo(QFile::encodeName(fifoPath).constData(), 0600) != 0) {
+            err << "FAIL: mkfifo failed\n";
             return 1;
         }
-    }
-    buildContextMenu(menu, {fifoDirItem});
-    QAction *fifoAct = findRemoveQuarantineAction(menu);
-    if (!fifoAct || !fifoAct->menu()) {
-        err << "FAIL: action missing on FIFO folder with quarantined sibling\n";
-        return 1;
-    }
-    fifoAct->menu()->actions().at(0)->trigger();
-    if (hasQuarantine(fifoSibling)) {
-        err << "FAIL: recursive removal did not clean sibling in FIFO folder\n";
-        return 1;
+        const KFileItem fifoDirItem(QUrl::fromLocalFile(fifoDir), QStringLiteral("inode/directory"), S_IFDIR);
+        buildContextMenu(menu, {fifoDirItem});
+        if (findRemoveQuarantineAction(menu) != nullptr) {
+            err << "FAIL: action was visible on clean FIFO folder\n";
+            return 1;
+        }
+        {
+            QFile f(fifoSibling);
+            if (!f.open(QIODevice::WriteOnly) || f.write("sibling") < 0 || !setQuarantine(fifoSibling)) {
+                err << "FAIL: could not prepare fifo sibling file\n";
+                return 1;
+            }
+        }
+        buildContextMenu(menu, {fifoDirItem});
+        QAction *fifoAct = findRemoveQuarantineAction(menu);
+        if (!fifoAct || !fifoAct->menu()) {
+            err << "FAIL: action missing on FIFO folder with quarantined sibling\n";
+            return 1;
+        }
+        fifoAct->menu()->actions().at(0)->trigger();
+        if (hasQuarantine(fifoSibling)) {
+            err << "FAIL: recursive removal did not clean sibling in FIFO folder\n";
+            return 1;
+        }
     }
     out << "PASS: FIFO folder inspected and cleaned without hanging\n";
 
@@ -363,6 +399,52 @@ int main(int argc, char **argv)
         return 1;
     }
     out << "PASS: replaced selection failed closed\n";
+
+    // 7. Partial multi-selection where one root disappears before trigger ->
+    //    cleans the surviving file and reports the missing item.
+    const QString keepFile = tempDir.filePath(QStringLiteral("keep.bin"));
+    const QString vanishedFile = tempDir.filePath(QStringLiteral("vanished.bin"));
+    {
+        QFile f1(keepFile);
+        QFile f2(vanishedFile);
+        if (!f1.open(QIODevice::WriteOnly) || f1.write("keep") < 0 || !setQuarantine(keepFile)
+            || !f2.open(QIODevice::WriteOnly) || f2.write("gone") < 0 || !setQuarantine(vanishedFile)) {
+            err << "FAIL: could not prepare partial-selection test files\n";
+            return 1;
+        }
+    }
+    capturedError.clear();
+    {
+        QMenu partialMenu;
+        KFileItemActions liveActions(&partialMenu);
+        QObject::connect(&liveActions, &KFileItemActions::error, &partialMenu, [&](const QString &msg) {
+            capturedError = msg;
+        });
+        liveActions.setParentWidget(&partialMenu);
+        const KFileItem keepItem(QUrl::fromLocalFile(keepFile), QStringLiteral("application/octet-stream"), S_IFREG);
+        const KFileItem vanishedItem(QUrl::fromLocalFile(vanishedFile), QStringLiteral("application/octet-stream"), S_IFREG);
+        liveActions.setItemListProperties(KFileItemListProperties(KFileItemList{keepItem, vanishedItem}));
+        liveActions.addActionsTo(&partialMenu, KFileItemActions::MenuActionSource::Plugins);
+        QAction *partialAct = findRemoveQuarantineAction(partialMenu);
+        if (!partialAct) {
+            err << "FAIL: action missing on partial selection\n";
+            return 1;
+        }
+        if (::unlink(QFile::encodeName(vanishedFile).constData()) != 0) {
+            err << "FAIL: unlink vanished.bin failed\n";
+            return 1;
+        }
+        partialAct->trigger();
+    }
+    if (hasQuarantine(keepFile)) {
+        err << "FAIL: surviving file still quarantined after partial selection\n";
+        return 1;
+    }
+    if (!capturedError.contains(QStringLiteral("vanished.bin"))) {
+        err << "FAIL: expected partial-selection error mentioning vanished.bin, got: " << capturedError << "\n";
+        return 1;
+    }
+    out << "PASS: partial selection reported missing item\n";
 
     return 0;
 }
