@@ -12,7 +12,7 @@ out=$1
 repo=$(cd "$(dirname "$0")/.." && pwd)
 rev=$(<"$repo/craft/craft-revision.txt")
 
-version=$(curl -fsSL "https://invent.kde.org/packaging/craft/-/raw/$rev/etc/CraftCoreSettings.ini" |
+version=$(curl -fsSL "https://raw.githubusercontent.com/KDE/craft/$rev/etc/CraftCoreSettings.ini" |
   awk -F' *= *' '$1 == "CacheVersion" { print $2; exit }')
 if [[ ! $version =~ ^[0-9]+\.[0-9]+$ ]]; then
   echo "cannot read CacheVersion from Craft $rev (got '$version')" >&2

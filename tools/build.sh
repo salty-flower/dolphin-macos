@@ -30,7 +30,7 @@ if [[ ! -d $craft_root/craft ]]; then
   craft_src=$work/craft-src
   rm -rf "$craft_src"
   git init -q "$craft_src"
-  git -C "$craft_src" fetch -q --depth 1 https://invent.kde.org/packaging/craft.git "$craft_rev"
+  git -C "$craft_src" fetch -q --depth 1 https://github.com/KDE/craft.git "$craft_rev"
   git -C "$craft_src" checkout -q --detach FETCH_HEAD
   python3 "$craft_src/setup/CraftBootstrap.py" --prefix "$craft_root" \
     --localDev "$craft_src" --use-defaults
@@ -38,7 +38,7 @@ fi
 echo "$craft_rev" >"$work/craft-revision.used"
 
 blueprints=$craft_root/etc/blueprints/locations/craft-blueprints-kde
-git -C "$blueprints" fetch --quiet origin "$blueprint_sha"
+git -C "$blueprints" fetch --quiet https://github.com/KDE/craft-blueprints-kde.git "$blueprint_sha"
 git -C "$blueprints" checkout --quiet --detach "$blueprint_sha"
 if [[ $(git -C "$blueprints" rev-parse HEAD) != "$blueprint_sha" ]]; then
   echo "blueprints are not at the requested revision" >&2
