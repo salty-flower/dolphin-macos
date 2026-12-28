@@ -56,19 +56,55 @@ MIRRORS: dict[str, tuple[str, ...]] = {
     "https://gmplib.org/download/gmp/": ("https://ftp.gnu.org/gnu/gmp/", "https://mirrors.kernel.org/gnu/gmp/"),
     **{prefix: GNU_MIRRORS for prefix in GNU_PREFIXES},
 }
+# Verified alternate-format archives used only when collecting licence texts
+# (never when bundling source for GPL compliance), for hosts behind proof-of-work
+# challenges (gitlab.freedesktop.org Anubis) where the primary tar.bz2 is unreachable.
+ALTERNATE_MIRRORS: dict[tuple[str, tuple[str, str]], tuple[tuple[str, tuple[str, str]], ...]] = {
+    (
+        "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.18.3/fontconfig-2.18.3.tar.bz2",
+        ("sha256", "8d28f79d2017cbe1fbb7da84b2502c86421b4f45860234d2f4ab5b35564c8d01"),
+    ): (
+        (
+            "https://src.fedoraproject.org/repo/pkgs/fontconfig/fontconfig-2.18.3.tar.xz/sha512/"
+            "c3e769f74dc21093ada48084bddaca1ab525b1c4f04c5c11f067b69346fab153cad95de8b8238b20b02e8b9679c314bf2e0e9c4218511d8fe0f1826e4c4c6a24/"
+            "fontconfig-2.18.3.tar.xz",
+            ("sha256", "4f7b554a38cdf78c033f666c8871f3749e14a094f65a07f630c91ed0b43d35e3"),
+        ),
+    ),
+}
 
 
-def download_candidates(primary: str) -> list[str]:
-    """Primary URL followed by deduplicated mirror fallbacks (longest prefix first)."""
-    candidates = [primary]
+def download_candidates(
+    primary: str, pin: tuple[str, str] | None = None, *, include_alternates: bool = False
+) -> list[tuple[str, tuple[str, str] | None]]:
+    """Primary (URL, pin) followed by deduplicated mirror fallbacks."""
+    urls = [primary]
     for host, mirrors in MIRRORS.items():
         if primary.startswith(host):
             rest = primary[len(host) :]
             for mirror in mirrors:
                 url = mirror + rest
-                if url not in candidates:
-                    candidates.append(url)
+                if url not in urls:
+                    urls.append(url)
             break
+    # GitLab's /-/archive/ web route can sit behind anti-bot rules while /api/v4/ serves
+    # the identical tar.bz2 for fontconfig.
+    fc_match = re.fullmatch(
+        r"https://gitlab\.freedesktop\.org/fontconfig/fontconfig/-/archive/([^/]+)/fontconfig-\1\.tar\.bz2",
+        primary,
+    )
+    if fc_match:
+        api_url = (
+            "https://gitlab.freedesktop.org/api/v4/projects/"
+            f"fontconfig%2Ffontconfig/repository/archive.tar.bz2?sha={fc_match.group(1)}"
+        )
+        if api_url not in urls:
+            urls.append(api_url)
+    candidates: list[tuple[str, tuple[str, str] | None]] = [(u, pin) for u in urls]
+    if include_alternates and pin is not None:
+        for alt_url, alt_pin in ALTERNATE_MIRRORS.get((primary, pin), ()):
+            if alt_url not in urls:
+                candidates.append((alt_url, alt_pin))
     return candidates
 
 
@@ -156,9 +192,10 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
             return "no pinned checksum to verify the archive against"
         if "checksum" in fields:
             return "its pinned checksum could not be read"
-    candidates = download_candidates(url.split(" ")[0])
+    primary = url.split(" ")[0]
+    candidates = download_candidates(primary, pin, include_alternates=not require_pin)
     problems: list[str] = []
-    for candidate in candidates:
+    for candidate, candidate_pin in candidates:
         # A mirror can hand out a cut-off or stale copy now and then, so a mismatch is
         # retried before it counts; a host that stays down hands over to its mirror.
         problem = ""
@@ -168,12 +205,16 @@ def verified_download(fields: dict[str, str], target: Path, require_pin: bool = 
             except NETWORK_ERRORS as error:
                 problem = f"{type(error).__name__}: {error} ({candidate})"
                 break
-            if pin is None:
+            if candidate_pin is None:
                 return None
-            algorithm, expected = pin
+            algorithm, expected = candidate_pin
             if digest_of(target, algorithm) == expected:
                 return None
-            problem = f"{candidate} does not match the pinned {algorithm}"
+            size = target.stat().st_size
+            with target.open("rb") as handle:
+                head = handle.read(64).lstrip()
+            hint = ", HTML/XML response" if head.startswith(b"<") else ""
+            problem = f"{candidate} does not match the pinned {algorithm} ({size} bytes{hint})"
             if attempt < 2:
                 time.sleep(5 * (attempt + 1))
         if problem:
