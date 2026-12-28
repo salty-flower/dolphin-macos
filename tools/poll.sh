@@ -17,7 +17,9 @@ mkdir -p "$scratch"
 
 emit() { printf '%s\n' "changed=$1" "reason=$2" "blueprint_sha=${3:-}" >>"$out"; }
 
-blueprint_url=https://invent.kde.org/packaging/craft-blueprints-kde.git
+# KDE's official GitHub mirror avoids invent.kde.org's intermittent HTTP 403s
+# on Azure-hosted GitHub Actions runners.
+blueprint_url=https://github.com/KDE/craft-blueprints-kde.git
 sha=$(git ls-remote "$blueprint_url" refs/heads/master | cut -f1)
 if [[ ! $sha =~ ^[0-9a-f]{40}$ ]]; then
   echo "cannot resolve the blueprint branch (got '$sha')" >&2
